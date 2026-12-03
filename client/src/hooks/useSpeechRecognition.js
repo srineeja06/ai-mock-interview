@@ -1,66 +1,149 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-const SpeechRecognition =
+const SR =
   typeof window !== "undefined" &&
   (window.SpeechRecognition || window.webkitSpeechRecognition);
 
-export default function useSpeechRecognition({ onText }) {
-  const supported = Boolean(SpeechRecognition);
+export default function useSpeechRecognition({ onText, onSilence, silenceMs = 4000 }) {
+  const supported = Boolean(SR);
   const [listening, setListening] = useState(false);
   const [error, setError] = useState("");
-  const recognitionRef = useRef(null);
-  const onTextRef = useRef(onText);
 
+  const recRef = useRef(null);
+  const wantRef = useRef(false); // do we WANT the mic on? (Chrome may stop on its own)
+  const baseRef = useRef(""); // text already committed
+  const timerRef = useRef(null);
+  const cbRef = useRef({ onText, onSilence });
+
+  // Always call the latest versions of the callbacks
   useEffect(() => {
-    onTextRef.current = onText;
-  }, [onText]);
+    cbRef.current = { onText, onSilence };
+  });
 
-  // Start listening. baseText is whatever is already typed in the box.
-  const start = (baseText = "") => {
-    if (!supported) return;
-    setError("");
+  const clearTimer = useCallback(() => {
+    clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
 
-    const rec = new SpeechRecognition();
+  // Stop listening but still deliver the last words
+  const stop = useCallback(() => {
+    wantRef.current = false;
+    clearTimer();
+    try {
+      recRef.current?.stop();
+    } catch {
+      /* not running */
+    }
+  }, [clearTimer]);
+
+  // Stop immediately and throw away pending words
+  const abort = useCallback(() => {
+    wantRef.current = false;
+    clearTimer();
+    try {
+      recRef.current?.abort();
+    } catch {
+      /* not running */
+    }
+    recRef.current = null;
+    setListening(false);
+  }, [clearTimer]);
+
+  const begin = useCallback(() => {
+    const rec = new SR();
     rec.lang = "en-IN";
     rec.continuous = true;
     rec.interimResults = true;
 
-    let finalText = baseText.trim() ? baseText.trim() + " " : "";
-
     rec.onresult = (event) => {
+      if (recRef.current !== rec) return;
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const piece = event.results[i][0].transcript;
-        if (event.results[i].isFinal) finalText += piece.trim() + " ";
+        if (event.results[i].isFinal) baseRef.current += piece.trim() + " ";
         else interim += piece;
       }
-      onTextRef.current(finalText + interim);
+      const full = (baseRef.current + interim).trim();
+      cbRef.current.onText(full);
+
+      // Every time we hear something, restart the silence countdown
+      clearTimer();
+      if (wantRef.current && full) {
+        timerRef.current = setTimeout(() => {
+          stop();
+          cbRef.current.onSilence?.();
+        }, silenceMs);
+      }
     };
 
     rec.onerror = (e) => {
-      if (e.error === "not-allowed") {
-        setError("Microphone is blocked. Click the lock icon in the address bar and allow it.");
+      if (recRef.current !== rec) return;
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        wantRef.current = false;
+        setError(
+          "Microphone is blocked. Click the lock icon in the address bar, allow the microphone, then refresh."
+        );
       } else if (e.error === "network") {
-        setError("Voice input needs an internet connection in this browser.");
-      } else if (e.error !== "no-speech" && e.error !== "aborted") {
-        setError(`Mic error: ${e.error}`);
+        wantRef.current = false;
+        setError("Voice input needs an internet connection in this browser. You can still type.");
+      } else if (e.error === "audio-capture") {
+        wantRef.current = false;
+        setError("No microphone found. Check that one is connected, or type your answer.");
       }
-      setListening(false);
+      // "no-speech" and "aborted" are normal; onend handles them
     };
 
-    rec.onend = () => setListening(false);
+    rec.onend = () => {
+      if (recRef.current !== rec) return;
+      if (wantRef.current) {
+        // Chrome stops after a while on its own, so keep going
+        setTimeout(() => {
+          if (wantRef.current && recRef.current === rec) {
+            try {
+              begin();
+            } catch {
+              setListening(false);
+            }
+          }
+        }, 250);
+      } else {
+        setListening(false);
+      }
+    };
 
-    recognitionRef.current = rec;
+    recRef.current = rec;
     rec.start();
-    setListening(true);
-  };
+  }, [clearTimer, stop, silenceMs]);
 
-  const stop = () => recognitionRef.current?.stop(); // finishes the last words
-  const abort = () => recognitionRef.current?.abort(); // throws away pending words
+  // baseText = whatever is already in the answer box
+  const start = useCallback(
+    (baseText = "") => {
+      if (!SR || wantRef.current) return;
+      setError("");
+      baseRef.current = baseText.trim() ? baseText.trim() + " " : "";
+      wantRef.current = true;
+      setListening(true);
+      try {
+        begin();
+      } catch {
+        wantRef.current = false;
+        setListening(false);
+      }
+    },
+    [begin]
+  );
 
   // Turn the mic off when you leave the page
   useEffect(() => {
-    return () => recognitionRef.current?.abort();
+    return () => {
+      wantRef.current = false;
+      clearTimeout(timerRef.current);
+      try {
+        recRef.current?.abort();
+      } catch {
+        /* not running */
+      }
+    };
   }, []);
 
   return { supported, listening, error, start, stop, abort };

@@ -1,1 +1,52 @@
 @import "tailwindcss";
+
+@keyframes wave {
+  0%, 100% { height: 8px; }
+  50% { height: 34px; }
+}
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+@keyframes blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.1); }
+}
+@keyframes talk {
+  0%, 100% { height: 6px; }
+  50% { height: 14px; }
+}
+@keyframes look {
+  0%, 100% { transform: translateX(-4px); }
+  50% { transform: translateX(4px); }
+}
+
+.wave-bar {
+  width: 4px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #22d3ee;
+  animation: wave 0.9s ease-in-out infinite;
+}
+.avatar-float { animation: float 4s ease-in-out infinite; }
+.eyes-think { animation: look 1.2s ease-in-out infinite; }
+.eye {
+  width: 12px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #67e8f9;
+  box-shadow: 0 0 10px #22d3ee;
+  animation: blink 5s infinite;
+}
+.mouth {
+  width: 26px;
+  height: 8px;
+  border-bottom: 3px solid #67e8f9;
+  border-radius: 0 0 9999px 9999px;
+}
+.mouth-talk {
+  border-bottom: none;
+  border-radius: 9999px;
+  background: #67e8f9;
+  animation: talk 0.3s ease-in-out infinite;
+}

@@ -1,27 +1,43 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export default function useSpeechSynthesis() {
   const supported = typeof window !== "undefined" && "speechSynthesis" in window;
   const [speaking, setSpeaking] = useState(false);
+  const tokenRef = useRef(0); // lets us ignore callbacks from cancelled speech
 
   const speak = useCallback(
-    (text) => {
-      if (!supported || !text) return;
-      window.speechSynthesis.cancel(); // stop anything already being spoken
+    (text, onEnd) => {
+      if (!supported || !text) {
+        onEnd?.();
+        return;
+      }
+      const token = ++tokenRef.current;
+      window.speechSynthesis.cancel();
+
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = "en-US";
       utterance.rate = 0.95;
-      utterance.onstart = () => setSpeaking(true);
-      utterance.onend = () => setSpeaking(false);
-      utterance.onerror = () => setSpeaking(false);
+      utterance.onstart = () => {
+        if (token === tokenRef.current) setSpeaking(true);
+      };
+      utterance.onend = () => {
+        if (token !== tokenRef.current) return;
+        setSpeaking(false);
+        onEnd?.();
+      };
+      utterance.onerror = (e) => {
+        if (token !== tokenRef.current) return;
+        setSpeaking(false);
+        if (e.error !== "interrupted" && e.error !== "canceled") onEnd?.();
+      };
       window.speechSynthesis.speak(utterance);
     },
     [supported]
   );
 
   const stop = useCallback(() => {
-    if (!supported) return;
-    window.speechSynthesis.cancel();
+    tokenRef.current++;
+    if (supported) window.speechSynthesis.cancel();
     setSpeaking(false);
   }, [supported]);
 

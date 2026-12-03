@@ -174,3 +174,16 @@ export const getInterview = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+export const deleteInterview = async (req, res) => {
+  try {
+    const interview = await Interview.findOneAndDelete({
+      _id: req.params.id,
+      user: req.user._id,
+    });
+    if (!interview) return res.status(404).json({ message: "Interview not found" });
+    res.json({ message: "Interview deleted" });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
