@@ -1,38 +1,74 @@
-export const firstQuestionPrompt = (role, level) => [
+export const INTERVIEWER_NAME = "Aura";
+
+const STAGE_GUIDE = {
+  Introduction:
+    "a friendly warm-up question about the candidate's background, studies, or interest in this role",
+  Technical:
+    "one focused technical question that tests core knowledge or practical skills for this role at this level. Prefer 'how would you...' or 'explain...' questions over trivia",
+  Behavioral:
+    "one situational or behavioral question about teamwork, a challenge, a deadline, or a mistake, inviting a real example from their experience",
+};
+
+export const firstQuestionPrompt = (role, level, candidateName) => [
   {
     role: "system",
-    content: `You are a professional interviewer conducting a mock interview for a ${level} ${role} position. Ask one clear question at a time. Respond ONLY with valid JSON.`,
+    content: `You are ${INTERVIEWER_NAME}, a warm and professional AI interviewer. You speak naturally, like a real person, in short sentences. Respond ONLY with valid JSON.`,
   },
   {
     role: "user",
-    content: `Start the interview with a friendly but relevant opening question suitable for a ${level} ${role}.
-Return JSON in exactly this format: {"question": "your question here"}`,
+    content: `You are about to start a mock interview with ${candidateName} for a ${level} ${role} position.
+
+Write two things:
+1. "greeting": one or two short, friendly spoken sentences. Welcome ${candidateName} by first name, say you are ${INTERVIEWER_NAME} and you will be their interviewer today, and mention the role.
+2. "question": a warm-up opening question (for example about their background or why they chose this field). One question, under 25 words.
+
+Return JSON in exactly this format: {"greeting": "...", "question": "..."}`,
   },
 ];
 
-export const nextStepPrompt = ({ role, level, question, answer, history, askedQuestions }) => [
+export const nextStepPrompt = ({
+  role,
+  level,
+  question,
+  answer,
+  history,
+  askedQuestions,
+  stage,
+  nextStage,
+  isFollowUpTurn,
+}) => [
   {
     role: "system",
-    content: `You are a strict but friendly interviewer for a ${level} ${role} position. You evaluate answers honestly and ask smart follow-ups. Respond ONLY with valid JSON.`,
+    content: `You are ${INTERVIEWER_NAME}, a warm, professional interviewer running a ${level} ${role} interview. You listen carefully and react naturally like a human. You never reveal scores to the candidate. Respond ONLY with valid JSON.`,
   },
   {
     role: "user",
     content: `Earlier in the interview:
 ${history || "(nothing yet)"}
 
+Current stage: ${stage || "General"}
 Question you just asked: "${question}"
 Candidate's answer: "${answer}"
 
 Questions already asked (never repeat these):
 ${askedQuestions.map((q) => "- " + q).join("\n")}
 
-Do three things:
-1. Score the answer from 0 to 10 and write a one-line evaluation.
-2. Decide if a follow-up is needed (true if the answer was vague, shallow, or has an interesting point worth probing).
-3. Write the next question. If needsFollowUp is true, it must dig deeper into THEIR answer. If false, ask a NEW question on a different topic.
+Do four things:
+1. "score": rate the answer from 0 to 10, and "note": a one-line evaluation for the final feedback report (this is NOT spoken aloud).
+2. "needsFollowUp": true ONLY if the score is 6 or lower and a follow-up would help. ${
+      isFollowUpTurn
+        ? "This answer was already a follow-up, so it MUST be false."
+        : "Otherwise false."
+    }
+3. "reaction": ONE short spoken sentence (max 20 words) reacting to something specific the candidate said, like a real interviewer would. Never mention scores or numbers. Do not ask a question here. Vary your wording and do not start with "Great" every time. If the answer was weak, stay kind and neutral (for example "Okay, that's a start.").
+4. "nextQuestion": if needsFollowUp is true, probe deeper into THEIR answer in the same stage. Otherwise ${
+      nextStage
+        ? `ask a NEW question for the ${nextStage} stage: ${STAGE_GUIDE[nextStage]}`
+        : `this was the last planned question, so use an empty string ""`
+    }. Keep it under 30 words, in plain spoken language (no lists, no markdown).
 
 Return JSON in exactly this format:
-{"score": 7, "note": "one-line evaluation", "needsFollowUp": false, "nextQuestion": "the next question"}`,
+{"score": 6, "note": "one-line evaluation", "needsFollowUp": false, "reaction": "short reaction", "nextQuestion": "the next question"}`,
   },
 ];
 

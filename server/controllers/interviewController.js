@@ -1,28 +1,47 @@
 import Interview from "../models/Interview.js";
 import { askJSON } from "../services/ollama.js";
-import { firstQuestionPrompt, nextStepPrompt, scorecardPrompt } from "../services/prompts.js";
+import {
+  firstQuestionPrompt,
+  nextStepPrompt,
+  scorecardPrompt,
+} from "../services/prompts.js";
+import { buildStages } from "../services/stages.js";
+
+const clamp = (n) => Math.min(10, Math.max(0, Number(n) || 0));
+const clean = (text, max) =>
+  String(text || "")
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .slice(0, max);
 
 export const startInterview = async (req, res) => {
   try {
-    const { role, level = "Fresher", totalQuestions = 5 } = req.body;
+    const { role, level = "Fresher" } = req.body;
     if (!role) {
       return res.status(400).json({ message: "Role is required" });
     }
+    const totalQuestions = Math.min(10, Math.max(1, Number(req.body.totalQuestions) || 5));
+    const firstName = req.user.name.split(" ")[0];
 
-    const data = await askJSON(firstQuestionPrompt(role, level));
+    const data = await askJSON(firstQuestionPrompt(role, level, firstName));
     if (!data.question) throw new Error("AI did not return a question");
+
+    const reaction = clean(data.greeting, 300);
+    const question = clean(data.question, 300);
 
     const interview = await Interview.create({
       user: req.user._id,
       role,
       level,
       totalQuestions,
-      turns: [{ question: data.question }],
+      turns: [{ question, reaction, stage: "Introduction" }],
     });
 
     res.status(201).json({
       interviewId: interview._id,
-      question: data.question,
+      reaction,
+      question,
+      stage: "Introduction",
       questionNumber: 1,
       totalQuestions,
     });
@@ -51,7 +70,12 @@ export const submitAnswer = async (req, res) => {
     const currentTurn = interview.turns[interview.turns.length - 1];
     currentTurn.answer = answer.trim();
 
-    // Only send the last 4 earlier turns to keep the AI fast
+    // How many MAIN questions have been asked so far, and what comes next
+    const mainCount = interview.turns.filter((t) => !t.isFollowUp).length;
+    const stages = buildStages(interview.totalQuestions);
+    const nextStage = stages[mainCount]; // undefined when this was the last one
+
+    // Only the last few earlier turns, to keep the AI fast
     const history = interview.turns
       .slice(-5, -1)
       .map((t) => `Q: ${t.question}\nA: ${t.answer}`)
@@ -65,15 +89,18 @@ export const submitAnswer = async (req, res) => {
         answer: currentTurn.answer,
         history,
         askedQuestions: interview.turns.map((t) => t.question),
+        stage: currentTurn.stage,
+        nextStage,
+        isFollowUpTurn: currentTurn.isFollowUp,
       })
     );
 
-    currentTurn.score = Math.min(10, Math.max(0, Number(ai.score) || 0));
-    currentTurn.note = ai.note || "";
+    currentTurn.score = clamp(ai.score);
+    currentTurn.note = clean(ai.note, 300);
 
-    // Rule: at most ONE follow-up per main question
-    const needsFollowUp = Boolean(ai.needsFollowUp) && !currentTurn.isFollowUp;
-    const mainCount = interview.turns.filter((t) => !t.isFollowUp).length;
+    // Rule: a follow-up only for weak answers, and at most ONE per main question
+    const needsFollowUp =
+      Boolean(ai.needsFollowUp) && currentTurn.score <= 6 && !currentTurn.isFollowUp;
     const finished = !needsFollowUp && mainCount >= interview.totalQuestions;
 
     if (finished) {
@@ -86,10 +113,16 @@ export const submitAnswer = async (req, res) => {
       });
     }
 
-    if (!ai.nextQuestion) throw new Error("AI did not return the next question");
+    const nextQuestion = clean(ai.nextQuestion, 300);
+    if (!nextQuestion) throw new Error("AI did not return the next question");
+
+    const reaction = clean(ai.reaction, 200);
+    const stage = needsFollowUp ? currentTurn.stage : nextStage;
 
     interview.turns.push({
-      question: ai.nextQuestion,
+      question: nextQuestion,
+      reaction,
+      stage,
       isFollowUp: needsFollowUp,
     });
     await interview.save();
@@ -98,7 +131,9 @@ export const submitAnswer = async (req, res) => {
       done: false,
       score: currentTurn.score,
       note: currentTurn.note,
-      question: ai.nextQuestion,
+      reaction,
+      question: nextQuestion,
+      stage,
       isFollowUp: needsFollowUp,
       questionNumber: needsFollowUp ? mainCount : mainCount + 1,
       totalQuestions: interview.totalQuestions,
@@ -107,8 +142,6 @@ export const submitAnswer = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
-
-const clamp = (n) => Math.min(10, Math.max(0, Number(n) || 0));
 
 export const finishInterview = async (req, res) => {
   try {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import api from "../api";
+import { useAuth } from "../context/AuthContext";
 import InterviewerAvatar from "../components/InterviewerAvatar";
 import useSpeechSynthesis from "../hooks/useSpeechSynthesis";
 import useSpeechRecognition from "../hooks/useSpeechRecognition";
@@ -8,13 +9,14 @@ import useSpeechRecognition from "../hooks/useSpeechRecognition";
 const INTERVIEWER_NAME = "Aura";
 const TIME_LIMIT = 30 * 60; // seconds (a soft limit, it only turns amber)
 const SILENCE_MS = 4000; // silence before your answer is sent automatically
-const CLOSING_LINE =
-  "Thank you, that completes our interview. Let me put together your feedback.";
 const THINKING_LINES = [
   "Reading your answer...",
   "Thinking about what to ask next...",
   "Preparing my next question...",
 ];
+
+const closingLine = (name) =>
+  `Thank you${name ? ", " + name : ""}. That completes our interview. Let me put together your feedback.`;
 
 const fmt = (s) =>
   `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
@@ -22,6 +24,9 @@ const fmt = (s) =>
 export default function Interview() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const firstName = user?.name?.split(" ")[0] || "";
+  const closing = closingLine(firstName);
 
   const [interview, setInterview] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -99,28 +104,33 @@ export default function Interview() {
     return () => clearInterval(t);
   }, [sending]);
 
-  // The question currently waiting for an answer
+  // What the interviewer is currently saying / asking
   const lastTurn = turns[turns.length - 1];
-  const currentQuestion =
-    !done && lastTurn && !lastTurn.answer ? lastTurn.question : "";
+  const waiting = !done && lastTurn && !lastTurn.answer;
+  const currentQuestion = waiting ? lastTurn.question : "";
+  const currentReaction = waiting ? lastTurn.reaction || "" : "";
+  const currentSpoken = currentQuestion
+    ? [currentReaction, currentQuestion].filter(Boolean).join(" ")
+    : "";
+  const stageLabel = done ? "Wrap-up" : lastTurn?.stage;
 
   // New question: the AI speaks it, then your mic opens by itself
   useEffect(() => {
-    if (!started || !currentQuestion) return;
+    if (!started || !currentSpoken) return;
     abortMic();
     const openMic = () => {
       if (voiceModeRef.current) startMic("");
     };
     if (mutedRef.current) openMic();
-    else speak(currentQuestion, openMic);
+    else speak(currentSpoken, openMic);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [started, currentQuestion]);
+  }, [started, currentSpoken]);
 
   // Interview finished: the AI says goodbye
   useEffect(() => {
     if (!started || !done) return;
     abortMic();
-    if (!mutedRef.current) speak(CLOSING_LINE);
+    if (!mutedRef.current) speak(closing);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started, done]);
 
@@ -148,6 +158,8 @@ export default function Interview() {
         if (!data.done) {
           updated.push({
             question: data.question,
+            reaction: data.reaction,
+            stage: data.stage,
             isFollowUp: data.isFollowUp,
             answer: "",
           });
@@ -228,9 +240,9 @@ export default function Interview() {
   };
 
   const replay = () => {
-    if (!currentQuestion || sending) return;
+    if (!currentSpoken || sending) return;
     abortMic();
-    speak(currentQuestion, () => {
+    speak(currentSpoken, () => {
       if (voiceModeRef.current) startMic(answer);
     });
   };
@@ -339,14 +351,21 @@ export default function Interview() {
       <main className="mx-auto grid max-w-6xl gap-6 px-4 py-6 lg:grid-cols-2">
         {/* LEFT: the interviewer */}
         <section className="flex flex-col rounded-2xl bg-slate-800 p-6">
-          <h2 className="text-lg font-semibold">AI Interviewer</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold">AI Interviewer</h2>
+            {stageLabel && (
+              <span className="rounded-full bg-indigo-500/20 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-indigo-300">
+                {stageLabel}
+              </span>
+            )}
+          </div>
           <InterviewerAvatar phase={phase} />
           <p className="text-center font-semibold tracking-widest text-slate-200">
             {INTERVIEWER_NAME.toUpperCase()}
           </p>
 
           <div className="mt-5 rounded-2xl rounded-bl-sm bg-slate-700/60 p-4">
-            {lastTurn?.isFollowUp && !sending && !done && (
+            {lastTurn?.isFollowUp && waiting && (
               <span className="mb-1 block text-xs font-semibold uppercase text-amber-400">
                 Follow-up
               </span>
@@ -365,15 +384,20 @@ export default function Interview() {
                   </span>
                   <span>{THINKING_LINES[thinkingIdx]}</span>
                 </div>
+              ) : done ? (
+                <p className="text-lg text-slate-100">{closing}</p>
               ) : (
-                <p className="text-lg text-slate-100">
-                  {done ? CLOSING_LINE : currentQuestion}
-                </p>
+                <div>
+                  {currentReaction && (
+                    <p className="mb-2 italic text-slate-400">{currentReaction}</p>
+                  )}
+                  <p className="text-lg text-slate-100">{currentQuestion}</p>
+                </div>
               )}
               {!sending && !done && (
                 <button
                   onClick={replay}
-                  title="Replay question"
+                  title="Replay"
                   className="shrink-0 text-xl text-slate-300 hover:text-white"
                 >
                   🔊

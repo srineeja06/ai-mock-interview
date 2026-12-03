@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  LabelList,
+  ReferenceLine,
   ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
 } from "recharts";
 import api from "../api";
+
+const scoreHex = (v) => (v >= 7 ? "#10b981" : v >= 5 ? "#f59e0b" : "#ef4444");
 
 const barColor = (v) =>
   v >= 7 ? "bg-emerald-500" : v >= 5 ? "bg-amber-500" : "bg-red-500";
@@ -25,6 +31,58 @@ const verdict = (v) =>
     ? "Needs practice"
     : "Keep practicing";
 
+// The big circle that fills up to your score
+function ScoreRing({ value }) {
+  const size = 144;
+  const stroke = 12;
+  const r = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * r;
+  const target = Math.min(1, Math.max(0, value / 10));
+  const color = scoreHex(value);
+
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const t = setTimeout(() => setShown(target), 100);
+    return () => clearTimeout(t);
+  }, [target]);
+
+  return (
+    <div
+      className="relative shrink-0 self-center"
+      style={{ width: size, height: size }}
+    >
+      <svg width={size} height={size} className="-rotate-90">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="#334155"
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - shown)}
+          style={{ transition: "stroke-dashoffset 1s ease" }}
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="text-4xl font-bold" style={{ color }}>
+          {value.toFixed(1)}
+        </span>
+        <span className="text-xs text-slate-400">out of 10</span>
+      </div>
+    </div>
+  );
+}
+
 function ScoreBar({ label, value }) {
   const v = Number(value) || 0;
   return (
@@ -39,6 +97,21 @@ function ScoreBar({ label, value }) {
           style={{ width: `${v * 10}%` }}
         />
       </div>
+    </div>
+  );
+}
+
+// Shown when you hover a bar in the chart
+function QuestionTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  return (
+    <div className="max-w-xs rounded-lg border border-slate-600 bg-slate-800 p-3 text-sm shadow-lg">
+      <p className="font-semibold text-white">
+        {d.name}
+        {d.followUp ? " (follow-up)" : ""}: {d.score}/10
+      </p>
+      <p className="mt-1 text-slate-300">{d.question}</p>
     </div>
   );
 }
@@ -116,24 +189,19 @@ export default function Scorecard() {
   const overall = Number(sc.overall) || 0;
   const answered = interview.turns.filter((t) => t.answer);
 
-  const radarData = [
-    { skill: "Technical", value: sc.technical },
-    { skill: "Communication", value: sc.communication },
-    { skill: "Confidence", value: sc.confidence },
-    { skill: "Problem Solving", value: sc.problemSolving },
-  ];
+  const chartData = answered.map((t, i) => ({
+    name: `Q${i + 1}`,
+    score: t.score,
+    followUp: t.isFollowUp,
+    question: t.question,
+  }));
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 text-white">
       {/* Top summary */}
       <div className="rounded-2xl bg-slate-800 p-6">
         <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
-          <div className="flex h-36 w-36 shrink-0 flex-col items-center justify-center self-center rounded-full border-8 border-slate-700">
-            <span className={`text-4xl font-bold ${textColor(overall)}`}>
-              {overall.toFixed(1)}
-            </span>
-            <span className="text-xs text-slate-400">out of 10</span>
-          </div>
+          <ScoreRing value={overall} />
           <div>
             <p className="text-sm text-slate-400">
               {interview.level} {interview.role} ·{" "}
@@ -147,22 +215,39 @@ export default function Scorecard() {
         </div>
       </div>
 
-      {/* Radar chart + bars */}
+      {/* Per-question chart + skill bars */}
       <div className="grid gap-6 md:grid-cols-2">
         <div className="rounded-2xl bg-slate-800 p-6">
-          <h3 className="mb-2 font-semibold">Skill overview</h3>
-          <ResponsiveContainer width="100%" height={280}>
-            <RadarChart data={radarData} outerRadius="70%">
-              <PolarGrid stroke="#475569" />
-              <PolarAngleAxis dataKey="skill" tick={{ fill: "#cbd5e1", fontSize: 12 }} />
-              <PolarRadiusAxis domain={[0, 10]} tick={false} axisLine={false} />
-              <Radar
-                dataKey="value"
-                stroke="#818cf8"
-                fill="#6366f1"
-                fillOpacity={0.5}
+          <h3 className="font-semibold">Performance by question</h3>
+          <p className="mb-3 text-xs text-slate-400">
+            Dashed line = target score of 7. Hover a bar to see the question.
+          </p>
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart
+              data={chartData}
+              margin={{ top: 20, right: 10, left: -20, bottom: 0 }}
+            >
+              <CartesianGrid stroke="#334155" strokeDasharray="3 3" vertical={false} />
+              <XAxis dataKey="name" stroke="#94a3b8" tickLine={false} />
+              <YAxis
+                domain={[0, 10]}
+                ticks={[0, 2, 4, 6, 8, 10]}
+                stroke="#94a3b8"
+                tickLine={false}
+                axisLine={false}
               />
-            </RadarChart>
+              <Tooltip
+                content={<QuestionTooltip />}
+                cursor={{ fill: "rgba(148,163,184,0.1)" }}
+              />
+              <ReferenceLine y={7} stroke="#818cf8" strokeDasharray="5 5" />
+              <Bar dataKey="score" radius={[6, 6, 0, 0]} maxBarSize={48}>
+                {chartData.map((d, i) => (
+                  <Cell key={i} fill={scoreHex(d.score)} />
+                ))}
+                <LabelList dataKey="score" position="top" fill="#e2e8f0" fontSize={12} />
+              </Bar>
+            </BarChart>
           </ResponsiveContainer>
         </div>
 
@@ -209,6 +294,12 @@ export default function Scorecard() {
             <div key={i} className="rounded-xl bg-slate-900/60 p-4">
               <div className="flex items-start justify-between gap-4">
                 <p className="font-medium text-slate-100">
+                  <span className="mr-2 text-slate-500">Q{i + 1}</span>
+                  {t.stage && (
+                    <span className="mr-2 rounded bg-indigo-500/20 px-1.5 py-0.5 text-xs font-semibold uppercase text-indigo-300">
+                      {t.stage}
+                    </span>
+                  )}
                   {t.isFollowUp && (
                     <span className="mr-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-xs font-semibold uppercase text-amber-400">
                       Follow-up

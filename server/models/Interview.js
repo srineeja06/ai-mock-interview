@@ -2,6 +2,8 @@ import mongoose from "mongoose";
 
 const turnSchema = new mongoose.Schema({
   question: String,
+  reaction: { type: String, default: "" }, // what the interviewer says before the question
+  stage: { type: String, default: "" },
   answer: { type: String, default: "" },
   isFollowUp: { type: Boolean, default: false },
   score: { type: Number, default: 0 },
