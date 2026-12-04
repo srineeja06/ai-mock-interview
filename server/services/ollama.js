@@ -7,7 +7,7 @@ export async function chat(messages, { json = false } = {}) {
       messages,
       stream: false,
       ...(json && { format: "json" }),
-      options: { temperature: 0.7 },
+            options: { temperature: 0.7, num_ctx: 4096 },
     }),
   });
 

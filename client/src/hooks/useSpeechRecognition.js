@@ -13,6 +13,8 @@ export default function useSpeechRecognition({ onText, onSilence, silenceMs = 40
   const wantRef = useRef(false); // do we WANT the mic on? (Chrome may stop on its own)
   const baseRef = useRef(""); // text already committed
   const timerRef = useRef(null);
+  const firstAtRef = useRef(0); // when the first words of this answer arrived
+  const lastAtRef = useRef(0); // when the latest words arrived
   const cbRef = useRef({ onText, onSilence });
 
   // Always call the latest versions of the callbacks
@@ -57,6 +59,11 @@ export default function useSpeechRecognition({ onText, onSilence, silenceMs = 40
 
     rec.onresult = (event) => {
       if (recRef.current !== rec) return;
+
+      const now = Date.now();
+      if (!firstAtRef.current) firstAtRef.current = now;
+      lastAtRef.current = now;
+
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const piece = event.results[i][0].transcript;
@@ -121,6 +128,11 @@ export default function useSpeechRecognition({ onText, onSilence, silenceMs = 40
       if (!SR || wantRef.current) return;
       setError("");
       baseRef.current = baseText.trim() ? baseText.trim() + " " : "";
+      if (!baseText.trim()) {
+        // A fresh answer: reset the speaking timer
+        firstAtRef.current = 0;
+        lastAtRef.current = 0;
+      }
       wantRef.current = true;
       setListening(true);
       try {
@@ -132,6 +144,16 @@ export default function useSpeechRecognition({ onText, onSilence, silenceMs = 40
     },
     [begin]
   );
+
+  const getTiming = useCallback(
+    () => ({ start: firstAtRef.current, end: lastAtRef.current }),
+    []
+  );
+
+  const resetTiming = useCallback(() => {
+    firstAtRef.current = 0;
+    lastAtRef.current = 0;
+  }, []);
 
   // Turn the mic off when you leave the page
   useEffect(() => {
@@ -146,5 +168,5 @@ export default function useSpeechRecognition({ onText, onSilence, silenceMs = 40
     };
   }, []);
 
-  return { supported, listening, error, start, stop, abort };
+  return { supported, listening, error, start, stop, abort, getTiming, resetTiming };
 }

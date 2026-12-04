@@ -31,6 +31,27 @@ const verdict = (v) =>
     ? "Needs practice"
     : "Keep practicing";
 
+// ---- Speech analytics helpers ----
+const paceInfo = (wpm) => {
+  if (wpm === null) return { label: "No spoken answers", color: "text-slate-400" };
+  if (wpm < 110) return { label: "A bit slow", color: "text-amber-400" };
+  if (wpm <= 160) return { label: "Good pace", color: "text-emerald-400" };
+  return { label: "A bit fast", color: "text-amber-400" };
+};
+
+const fillerInfo = (per100) => {
+  if (per100 <= 1) return { label: "Very clean", color: "text-emerald-400" };
+  if (per100 <= 3) return { label: "Acceptable", color: "text-amber-400" };
+  return { label: "Too many", color: "text-red-400" };
+};
+
+const lengthInfo = (avg) => {
+  if (avg < 25) return { label: "Too short", color: "text-red-400" };
+  if (avg < 40) return { label: "A bit short", color: "text-amber-400" };
+  if (avg <= 140) return { label: "Good length", color: "text-emerald-400" };
+  return { label: "A bit long", color: "text-amber-400" };
+};
+
 // The big circle that fills up to your score
 function ScoreRing({ value }) {
   const size = 144;
@@ -101,6 +122,20 @@ function ScoreBar({ label, value }) {
   );
 }
 
+function StatTile({ title, value, unit, status, hint }) {
+  return (
+    <div className="rounded-xl bg-slate-900/60 p-4">
+      <p className="text-sm text-slate-400">{title}</p>
+      <p className="mt-1 text-3xl font-bold text-white">
+        {value}
+        <span className="ml-1 text-sm font-normal text-slate-400">{unit}</span>
+      </p>
+      <p className={`mt-1 text-sm font-semibold ${status.color}`}>{status.label}</p>
+      <p className="mt-1 text-xs text-slate-500">{hint}</p>
+    </div>
+  );
+}
+
 // Shown when you hover a bar in the chart
 function QuestionTooltip({ active, payload }) {
   if (!active || !payload?.length) return null;
@@ -121,6 +156,8 @@ export default function Scorecard() {
   const [interview, setInterview] = useState(null);
   const [error, setError] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [loadingId, setLoadingId] = useState("");
+  const [suggestError, setSuggestError] = useState({ id: "", msg: "" });
 
   useEffect(() => {
     api
@@ -141,6 +178,28 @@ export default function Scorecard() {
       setError(err.response?.data?.message || "Could not generate scorecard");
     } finally {
       setGenerating(false);
+    }
+  };
+
+  // Ask the AI for a stronger version of one answer
+  const getSuggestion = async (turnId) => {
+    setSuggestError({ id: "", msg: "" });
+    setLoadingId(turnId);
+    try {
+      const { data } = await api.post(`/interview/${id}/turns/${turnId}/suggest`);
+      setInterview((prev) => ({
+        ...prev,
+        turns: prev.turns.map((x) =>
+          x._id === turnId ? { ...x, suggestion: data.suggestion } : x
+        ),
+      }));
+    } catch (err) {
+      setSuggestError({
+        id: turnId,
+        msg: err.response?.data?.message || "Could not write a suggestion. Try again.",
+      });
+    } finally {
+      setLoadingId("");
     }
   };
 
@@ -195,6 +254,28 @@ export default function Scorecard() {
     followUp: t.isFollowUp,
     question: t.question,
   }));
+
+  // ---- Speech analytics (only for interviews that recorded metrics) ----
+  const measured = answered.filter((t) => t.metrics?.words > 0);
+  const hasMetrics = measured.length > 0;
+  const totalWords = measured.reduce((s, t) => s + t.metrics.words, 0);
+  const totalFillers = measured.reduce((s, t) => s + t.metrics.fillers, 0);
+  const fillersPer100 = totalWords ? (totalFillers / totalWords) * 100 : 0;
+  const avgWords = hasMetrics ? Math.round(totalWords / measured.length) : 0;
+  const voiceTurns = measured.filter((t) => t.metrics.wpm > 0);
+  const avgWpm = voiceTurns.length
+    ? Math.round(voiceTurns.reduce((s, t) => s + t.metrics.wpm, 0) / voiceTurns.length)
+    : null;
+
+  const fillerTotals = {};
+  measured.forEach((t) =>
+    (t.metrics.fillerWords || []).forEach((f) => {
+      fillerTotals[f.word] = (fillerTotals[f.word] || 0) + f.count;
+    })
+  );
+  const topFillers = Object.entries(fillerTotals)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5);
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 text-white">
@@ -260,6 +341,55 @@ export default function Scorecard() {
         </div>
       </div>
 
+      {/* Speech analytics */}
+      <div className="rounded-2xl bg-slate-800 p-6">
+        <h3 className="font-semibold">Speaking analytics</h3>
+        {hasMetrics ? (
+          <>
+            <div className="mt-4 grid gap-4 sm:grid-cols-3">
+              <StatTile
+                title="Speaking pace"
+                value={avgWpm ?? "-"}
+                unit={avgWpm ? "words/min" : ""}
+                status={paceInfo(avgWpm)}
+                hint="Target: 110 to 160 words per minute"
+              />
+              <StatTile
+                title="Filler words"
+                value={totalFillers}
+                unit="total"
+                status={fillerInfo(fillersPer100)}
+                hint={`${fillersPer100.toFixed(1)} per 100 words`}
+              />
+              <StatTile
+                title="Average answer length"
+                value={avgWords}
+                unit="words"
+                status={lengthInfo(avgWords)}
+                hint="Target: about 40 to 140 words"
+              />
+            </div>
+            {topFillers.length > 0 && (
+              <p className="mt-4 text-sm text-slate-300">
+                <span className="text-slate-400">Most used: </span>
+                {topFillers.map(([w, c]) => `"${w}" (${c})`).join(", ")}
+              </p>
+            )}
+            <p className="mt-3 text-xs text-slate-500">
+              Pace is measured from your first to your last spoken word, so long pauses
+              lower it slightly. Browser speech recognition often leaves out "um" and
+              "uh", so this mostly catches crutch phrases like "basically" and "you
+              know".
+            </p>
+          </>
+        ) : (
+          <p className="mt-2 text-sm text-slate-400">
+            Speaking analytics are recorded for interviews taken after this feature was
+            added. Run a new interview to see yours.
+          </p>
+        )}
+      </div>
+
       {/* Strengths and improvements */}
       <div className="grid gap-6 md:grid-cols-2">
         <div className="rounded-2xl bg-slate-800 p-6">
@@ -291,7 +421,7 @@ export default function Scorecard() {
         <h3 className="mb-4 font-semibold">Question by question</h3>
         <div className="space-y-4">
           {answered.map((t, i) => (
-            <div key={i} className="rounded-xl bg-slate-900/60 p-4">
+            <div key={t._id || i} className="rounded-xl bg-slate-900/60 p-4">
               <div className="flex items-start justify-between gap-4">
                 <p className="font-medium text-slate-100">
                   <span className="mr-2 text-slate-500">Q{i + 1}</span>
@@ -315,13 +445,61 @@ export default function Scorecard() {
                   {t.score}/10
                 </span>
               </div>
+
               <p className="mt-2 whitespace-pre-wrap text-sm text-slate-400">
                 <span className="font-semibold text-slate-300">Your answer: </span>
                 {t.answer}
               </p>
+              {t.metrics?.words > 0 && (
+                <p className="mt-1 text-xs text-slate-500">
+                  {t.metrics.words} words
+                  {t.metrics.wpm ? ` · ${t.metrics.wpm} words/min` : ""}
+                  {` · ${t.metrics.fillers} filler word${
+                    t.metrics.fillers === 1 ? "" : "s"
+                  }`}
+                </p>
+              )}
               {t.note && (
                 <p className="mt-2 text-sm text-indigo-300">💬 {t.note}</p>
               )}
+
+              {/* Stronger answer */}
+              <div className="mt-3">
+                {t.suggestion?.answer ? (
+                  <div className="rounded-lg border border-emerald-600/40 bg-emerald-500/10 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-emerald-400">
+                      ✨ A stronger way to answer
+                    </p>
+                    <p className="mt-2 whitespace-pre-wrap text-sm text-slate-200">
+                      {t.suggestion.answer}
+                    </p>
+                    {t.suggestion.tips?.length > 0 && (
+                      <ul className="mt-3 space-y-1 text-sm text-slate-300">
+                        {t.suggestion.tips.map((tip, k) => (
+                          <li key={k}>• {tip}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="mt-3 text-xs text-slate-500">
+                      Use this as a model for structure. Say it in your own words and
+                      replace any [bracketed] parts with your real details.
+                    </p>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => getSuggestion(t._id)}
+                    disabled={loadingId === t._id}
+                    className="rounded-lg bg-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-600 disabled:opacity-60"
+                  >
+                    {loadingId === t._id
+                      ? "Writing a stronger answer..."
+                      : "✨ Show a stronger answer"}
+                  </button>
+                )}
+                {suggestError.id === t._id && (
+                  <p className="mt-2 text-sm text-red-300">{suggestError.msg}</p>
+                )}
+              </div>
             </div>
           ))}
         </div>

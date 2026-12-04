@@ -56,6 +56,8 @@ export default function Interview() {
     start: startMic,
     stop: stopMic,
     abort: abortMic,
+    getTiming,
+    resetTiming,
   } = useSpeechRecognition({
     onText: setAnswer,
     onSilence: () => {
@@ -141,6 +143,14 @@ export default function Interview() {
     stopSpeaking();
     setError("");
     setThinkingIdx(0);
+
+    // How long you spoke (for the pace analytics)
+    const timing = getTiming();
+    const speechSeconds = timing.start
+      ? Math.round((timing.end - timing.start) / 1000)
+      : 0;
+    const inputMode = timing.start ? "voice" : "typed";
+    resetTiming();
     setSending(true);
 
     // Lock in the answer on screen right away
@@ -150,7 +160,11 @@ export default function Interview() {
     setAnswer("");
 
     try {
-      const { data } = await api.post(`/interview/${id}/answer`, { answer: text });
+        const { data } = await api.post(`/interview/${id}/answer`, {
+        answer: text,
+        speechSeconds,
+        inputMode,
+      });
       setTurns((prev) => {
         const updated = [...prev];
         const last = updated.length - 1;
@@ -267,6 +281,20 @@ export default function Interview() {
           <InterviewerAvatar phase="idle" />
           <h2 className="mt-2 text-2xl font-bold text-white">Ready to begin?</h2>
           <p className="mt-1 text-slate-400">{title}</p>
+                    {(interview.resumeFileName || interview.hasJobDescription) && (
+            <div className="mt-3 flex flex-wrap justify-center gap-2 text-xs">
+              {interview.resumeFileName && (
+                <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-emerald-300">
+                  📄 {interview.resumeFileName}
+                </span>
+              )}
+              {interview.hasJobDescription && (
+                <span className="rounded-full bg-indigo-500/20 px-3 py-1 text-indigo-300">
+                  💼 Tailored to job description
+                </span>
+              )}
+            </div>
+          )}
           <ul className="mt-5 space-y-2 text-left text-sm text-slate-300">
             <li>🎧 Use headphones so your mic doesn't hear the interviewer</li>
             <li>🎤 Allow the microphone when your browser asks (Chrome or Edge)</li>

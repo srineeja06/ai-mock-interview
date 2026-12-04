@@ -1,11 +1,15 @@
 import Interview from "../models/Interview.js";
 import { askJSON } from "../services/ollama.js";
 import {
+  analyzePrompt,
   firstQuestionPrompt,
   nextStepPrompt,
   scorecardPrompt,
+  suggestionPrompt,
 } from "../services/prompts.js";
+import { analyzeAnswer } from "../services/metrics.js";
 import { buildStages } from "../services/stages.js";
+import { buildContext, pdfToText } from "../services/resume.js";
 
 const clamp = (n) => Math.min(10, Math.max(0, Number(n) || 0));
 const clean = (text, max) =>
@@ -22,8 +26,52 @@ export const startInterview = async (req, res) => {
     }
     const totalQuestions = Math.min(10, Math.max(1, Number(req.body.totalQuestions) || 5));
     const firstName = req.user.name.split(" ")[0];
+    const jobDescription = String(req.body.jobDescription || "").trim().slice(0, 3000);
 
-    const data = await askJSON(firstQuestionPrompt(role, level, firstName));
+    // 1. Read the resume PDF (if any)
+    let resumeText = "";
+    let resumeFileName = "";
+    if (req.file) {
+      try {
+        resumeText = (await pdfToText(req.file.buffer)).slice(0, 5000);
+      } catch {
+        return res.status(400).json({ message: "Could not read this PDF. Try another file." });
+      }
+      if (resumeText.length < 80) {
+        return res.status(400).json({
+          message:
+            "Could not find text in this PDF. Use a text-based PDF, not a scanned image.",
+        });
+      }
+      resumeFileName = req.file.originalname.slice(0, 80);
+    }
+
+    // 2. Turn the resume / job description into a short profile
+    let context = "";
+    if (resumeText || jobDescription) {
+      try {
+        const profile = await askJSON(
+          analyzePrompt({ role, level, resumeText, jobDescription })
+        );
+        context = buildContext(profile, {
+          hasResume: Boolean(resumeText),
+          hasJD: Boolean(jobDescription),
+        });
+      } catch {
+        // AI analysis failed: fall back to the start of the raw text
+      }
+      if (!context) {
+        context = [
+          resumeText && `Resume excerpt: ${resumeText.slice(0, 1200)}`,
+          jobDescription && `Job description excerpt: ${jobDescription.slice(0, 600)}`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+    }
+
+    // 3. First question
+    const data = await askJSON(firstQuestionPrompt(role, level, firstName, context));
     if (!data.question) throw new Error("AI did not return a question");
 
     const reaction = clean(data.greeting, 300);
@@ -34,6 +82,9 @@ export const startInterview = async (req, res) => {
       role,
       level,
       totalQuestions,
+      context,
+      resumeFileName,
+      hasJobDescription: Boolean(jobDescription),
       turns: [{ question, reaction, stage: "Introduction" }],
     });
 
@@ -69,6 +120,11 @@ export const submitAnswer = async (req, res) => {
     // The last turn is the question the user is answering right now
     const currentTurn = interview.turns[interview.turns.length - 1];
     currentTurn.answer = answer.trim();
+        currentTurn.metrics = analyzeAnswer(
+      currentTurn.answer,
+      req.body.speechSeconds,
+      req.body.inputMode
+    );
 
     // How many MAIN questions have been asked so far, and what comes next
     const mainCount = interview.turns.filter((t) => !t.isFollowUp).length;
@@ -92,6 +148,10 @@ export const submitAnswer = async (req, res) => {
         stage: currentTurn.stage,
         nextStage,
         isFollowUpTurn: currentTurn.isFollowUp,
+        stage: currentTurn.stage,
+        nextStage,
+        isFollowUpTurn: currentTurn.isFollowUp,
+        context: interview.context,
       })
     );
 
@@ -216,6 +276,53 @@ export const deleteInterview = async (req, res) => {
     });
     if (!interview) return res.status(404).json({ message: "Interview not found" });
     res.json({ message: "Interview deleted" });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const suggestBetterAnswer = async (req, res) => {
+  try {
+    const interview = await Interview.findOne({
+      _id: req.params.id,
+      user: req.user._id,
+    });
+    if (!interview) return res.status(404).json({ message: "Interview not found" });
+
+    const turn = interview.turns.id(req.params.turnId);
+    if (!turn || !turn.answer) {
+      return res.status(404).json({ message: "Answered question not found" });
+    }
+
+    // Already written before? Return it instantly.
+    if (turn.suggestion?.answer) {
+      return res.json({
+        suggestion: { answer: turn.suggestion.answer, tips: turn.suggestion.tips },
+      });
+    }
+
+    const ai = await askJSON(
+      suggestionPrompt({
+        role: interview.role,
+        level: interview.level,
+        stage: turn.stage,
+        question: turn.question,
+        answer: turn.answer,
+        note: turn.note,
+        context: interview.context,
+      })
+    );
+
+    const answerText = clean(ai.betterAnswer, 1200);
+    if (!answerText) throw new Error("AI did not return a suggestion");
+    const tips = Array.isArray(ai.whatChanged)
+      ? ai.whatChanged.slice(0, 3).map((t) => clean(t, 200)).filter(Boolean)
+      : [];
+
+    turn.suggestion = { answer: answerText, tips };
+    await interview.save();
+
+    res.json({ suggestion: { answer: answerText, tips } });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
